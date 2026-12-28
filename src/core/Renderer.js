@@ -32,15 +32,28 @@ export class PersistentRenderer {
   }
 
   _handleResize() {
-    const width = window.innerWidth;
-    const height = window.innerHeight;
+    const width = Math.max(1, Math.round(window.innerWidth));
+    const height = Math.max(1, Math.round(window.innerHeight));
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
 
     if (this._camera) {
-      this._camera.aspect = width / Math.max(height, 1);
+      this._camera.aspect = width / height;
       this._camera.updateProjectionMatrix();
     }
+  }
+
+  /**
+   * Explicitly recalculates canvas dimensions, DPR, and camera projection
+   * after viewport or orientation changes (no fake CSS transform scaling).
+   */
+  resetDisplay() {
+    this._handleResize();
+    return {
+      width: Math.max(1, Math.round(window.innerWidth)),
+      height: Math.max(1, Math.round(window.innerHeight)),
+      dpr: this.renderer.getPixelRatio(),
+    };
   }
 
   render(scene, camera) {

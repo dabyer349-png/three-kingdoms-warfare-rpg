@@ -1,16 +1,25 @@
 /**
- * iPad Multi-Touch Pointer Events Controller (Phase 1 + Phase 2 Combat).
+ * iPad Multi-Touch Pointer Events Controller + Safari Gesture Diagnostics (Phase 2.1).
  *
- * Strict Multi-Touch Isolation:
+ * Strict Multi-Touch Isolation & Pointer Lifecycle:
  * - Tracks `joystickPointerId`, `cameraPointerId`, `attackPointerId`, and
  *   `blockPointerId` independently.
- * - Never uses `touches[0]` or a single shared dragging boolean.
- * - Cleanly resets each input on both `pointerup` and `pointercancel`.
- * - Releasing Block immediately ends blocking.
+ * - Handles `pointerup`, `pointercancel`, and `lostpointercapture` on ALL four controls.
+ * - Canceling or losing one pointer never disturbs other active controls.
  * - Never calls `requestPointerLock()` and has zero keyboard/mouse dependency.
+ *
+ * Safari Gesture & VisualViewport Diagnostics:
+ * - Observes `dblclick`, `gesturestart`, `gesturechange`, `gestureend` on the gameplay
+ *   viewport (calling preventDefault where cancelable) and `visualViewport.resize`.
+ * - Records `visualViewport.scale`, `window.innerWidth`, `window.innerHeight`,
+ *   `visualViewport.width`, and `visualViewport.height` whenever a gesture or suspected
+ *   zoom occurs.
+ * - Note: JS handlers cannot guarantee overriding Safari browser-level zoom on all
+ *   iPadOS versions; diagnostics surface exact measurements for physical-device checks.
  */
 export class TouchControls {
   constructor({
+    viewportEl,
     joystickZone,
     joystickBase,
     joystickKnob,
@@ -18,7 +27,9 @@ export class TouchControls {
     attackButton,
     blockButton,
     onFirstTouch,
+    onViewportDiagnostic,
   }) {
+    this.viewportEl = viewportEl || document.getElementById('viewport');
     this.joystickZone = joystickZone;
     this.joystickBase = joystickBase;
     this.joystickKnob = joystickKnob;
@@ -26,6 +37,7 @@ export class TouchControls {
     this.attackButton = attackButton;
     this.blockButton = blockButton;
     this.onFirstTouch = onFirstTouch || null;
+    this.onViewportDiagnostic = onViewportDiagnostic || null;
     this._firstTouchFired = false;
 
     // Independent pointer IDs for simultaneous multi-touch
@@ -53,6 +65,11 @@ export class TouchControls {
     this._attackQueued = false;
     this.isBlocking = false;
 
+    // Safari gesture & visualViewport diagnostics state
+    this.gestureEventCount = 0;
+    this.suspectedZoomCount = 0;
+    this.lastViewportSnapshot = this.readViewportMetrics('init');
+
     // Reusable frame input object (zero per-frame allocations)
     this._frameInput = {
       moveX: 0,
@@ -64,6 +81,37 @@ export class TouchControls {
     };
 
     this._bindEvents();
+  }
+
+  readViewportMetrics(eventType = 'sample') {
+    const vv = window.visualViewport;
+    const scale = vv && typeof vv.scale === 'number' ? vv.scale : 1;
+    const vvWidth = vv && typeof vv.width === 'number' ? Math.round(vv.width) : window.innerWidth;
+    const vvHeight = vv && typeof vv.height === 'number' ? Math.round(vv.height) : window.innerHeight;
+    return {
+      eventType,
+      scale,
+      innerWidth: Math.round(window.innerWidth),
+      innerHeight: Math.round(window.innerHeight),
+      vvWidth,
+      vvHeight,
+      suspectedZoom: Math.abs(scale - 1) > 0.01,
+    };
+  }
+
+  _recordViewportDiagnostic(eventType) {
+    const snap = this.readViewportMetrics(eventType);
+    this.lastViewportSnapshot = snap;
+    if (snap.suspectedZoom || eventType === 'dblclick' || eventType.startsWith('gesture')) {
+      this.gestureEventCount++;
+      if (snap.suspectedZoom) {
+        this.suspectedZoomCount++;
+      }
+      if (typeof this.onViewportDiagnostic === 'function') {
+        this.onViewportDiagnostic(snap, this.gestureEventCount, this.suspectedZoomCount);
+      }
+    }
+    return snap;
   }
 
   _notifyFirstTouch() {
@@ -110,6 +158,7 @@ export class TouchControls {
     this.joystickZone.addEventListener('pointermove', this._onJoyMove);
     this.joystickZone.addEventListener('pointerup', this._onJoyEnd);
     this.joystickZone.addEventListener('pointercancel', this._onJoyEnd);
+    this.joystickZone.addEventListener('lostpointercapture', this._onJoyEnd);
 
     // --- RIGHT ZONE: CAMERA ORBIT DRAG ---
     this._onCamDown = (e) => {
@@ -147,6 +196,7 @@ export class TouchControls {
     this.cameraZone.addEventListener('pointermove', this._onCamMove);
     this.cameraZone.addEventListener('pointerup', this._onCamEnd);
     this.cameraZone.addEventListener('pointercancel', this._onCamEnd);
+    this.cameraZone.addEventListener('lostpointercapture', this._onCamEnd);
 
     // --- ATTACK BUTTON (INDEPENDENT POINTER) ---
     if (this.attackButton) {
@@ -203,6 +253,50 @@ export class TouchControls {
       this.blockButton.addEventListener('pointercancel', this._onBlockEnd);
       this.blockButton.addEventListener('lostpointercapture', this._onBlockEnd);
     }
+
+    // --- SAFARI GESTURE & VISUALVIEWPORT DIAGNOSTICS ---
+    this._onDblClick = (e) => {
+      if (e.cancelable) e.preventDefault();
+      this._recordViewportDiagnostic('dblclick');
+    };
+
+    this._onGestureStart = (e) => {
+      if (e.cancelable) e.preventDefault();
+      this._recordViewportDiagnostic('gesturestart');
+    };
+
+    this._onGestureChange = (e) => {
+      if (e.cancelable) e.preventDefault();
+      this._recordViewportDiagnostic('gesturechange');
+    };
+
+    this._onGestureEnd = (e) => {
+      if (e.cancelable) e.preventDefault();
+      this._recordViewportDiagnostic('gestureend');
+    };
+
+    if (this.viewportEl) {
+      this.viewportEl.addEventListener('dblclick', this._onDblClick, { passive: false });
+      this.viewportEl.addEventListener('gesturestart', this._onGestureStart, { passive: false });
+      this.viewportEl.addEventListener('gesturechange', this._onGestureChange, { passive: false });
+      this.viewportEl.addEventListener('gestureend', this._onGestureEnd, { passive: false });
+    }
+
+    this._onVisualViewportResize = () => {
+      this._recordViewportDiagnostic('vv-resize');
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', this._onVisualViewportResize);
+    }
+
+    // Reset stuck inputs if Safari loses focus / switches apps
+    this._onWindowBlur = () => this.resetAllPointers();
+    this._onVisibilityChange = () => {
+      if (document.hidden) this.resetAllPointers();
+    };
+    window.addEventListener('blur', this._onWindowBlur);
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
   }
 
   _updateJoystickFromPoint(clientX, clientY) {
@@ -248,6 +342,16 @@ export class TouchControls {
     }
   }
 
+  resetAllPointers() {
+    this._resetJoystick();
+    this._resetCameraPointer();
+    this._resetAttack();
+    this._resetBlock();
+    this._camDeltaYaw = 0;
+    this._camDeltaPitch = 0;
+    this._attackQueued = false;
+  }
+
   /**
    * Returns current frame input snapshot (reused object) and consumes deltas/pulses.
    */
@@ -271,11 +375,13 @@ export class TouchControls {
     this.joystickZone.removeEventListener('pointermove', this._onJoyMove);
     this.joystickZone.removeEventListener('pointerup', this._onJoyEnd);
     this.joystickZone.removeEventListener('pointercancel', this._onJoyEnd);
+    this.joystickZone.removeEventListener('lostpointercapture', this._onJoyEnd);
 
     this.cameraZone.removeEventListener('pointerdown', this._onCamDown);
     this.cameraZone.removeEventListener('pointermove', this._onCamMove);
     this.cameraZone.removeEventListener('pointerup', this._onCamEnd);
     this.cameraZone.removeEventListener('pointercancel', this._onCamEnd);
+    this.cameraZone.removeEventListener('lostpointercapture', this._onCamEnd);
 
     if (this.attackButton) {
       this.attackButton.removeEventListener('pointerdown', this._onAttackDown);
@@ -291,9 +397,20 @@ export class TouchControls {
       this.blockButton.removeEventListener('lostpointercapture', this._onBlockEnd);
     }
 
-    this._resetJoystick();
-    this._resetCameraPointer();
-    this._resetAttack();
-    this._resetBlock();
+    if (this.viewportEl) {
+      this.viewportEl.removeEventListener('dblclick', this._onDblClick);
+      this.viewportEl.removeEventListener('gesturestart', this._onGestureStart);
+      this.viewportEl.removeEventListener('gesturechange', this._onGestureChange);
+      this.viewportEl.removeEventListener('gestureend', this._onGestureEnd);
+    }
+
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', this._onVisualViewportResize);
+    }
+
+    window.removeEventListener('blur', this._onWindowBlur);
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
+
+    this.resetAllPointers();
   }
 }

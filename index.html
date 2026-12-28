@@ -2,8 +2,8 @@
 <html lang="zh-HK">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Three Kingdoms Warfare RPG — Phase 2</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Three Kingdoms Warfare RPG — Phase 2.1</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231b3a2b'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%23e5c158'>蜀</text></svg>" />
   <script type="importmap">
     {
@@ -38,6 +38,7 @@
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     #game-canvas {
@@ -55,6 +56,7 @@
       inset: 0;
       z-index: 8;
       pointer-events: none;
+      touch-action: none;
       background: radial-gradient(circle, rgba(210, 36, 36, 0) 52%, rgba(210, 36, 36, 0.55) 100%);
       opacity: 0;
       transition: opacity 0.14s ease-out;
@@ -69,12 +71,54 @@
       opacity: 1;
     }
 
-    /* Multi-touch gameplay input zones */
+    /* Pooled floating damage numbers layer (zero pointer interception) */
+    #damage-numbers-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 9;
+      pointer-events: none;
+      touch-action: none;
+      overflow: hidden;
+    }
+
+    .dmg-num {
+      position: absolute;
+      left: 0;
+      top: 0;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+      pointer-events: none;
+      will-change: transform, opacity;
+      opacity: 0;
+      white-space: nowrap;
+    }
+
+    .dmg-num.hit {
+      color: #ffd866;
+    }
+
+    .dmg-num.kill {
+      color: #ff6b57;
+      font-size: 17px;
+    }
+
+    .dmg-num.player-hit {
+      color: #ff7b72;
+    }
+
+    .dmg-num.player-block {
+      color: #7cc4ff;
+    }
+
+    /* Multi-touch gameplay input zones (contiguous 45% + 55% = 100%, no uncovered gap) */
     #touch-layer {
       position: fixed;
       inset: 0;
       z-index: 10;
       pointer-events: none;
+      touch-action: none;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -93,7 +137,7 @@
 
     #camera-zone {
       position: absolute;
-      right: 0;
+      left: 45%;
       top: 0;
       width: 55%;
       height: 100%;
@@ -115,6 +159,7 @@
       border: 2px solid rgba(229, 193, 88, 0.55);
       box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
       pointer-events: none;
+      touch-action: none;
       transition: border-color 0.12s ease;
     }
 
@@ -137,9 +182,10 @@
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
       transform: translate3d(0, 0, 0);
       pointer-events: none;
+      touch-action: none;
     }
 
-    /* Combat Buttons (Bottom-Right, independent pointer targets above camera zone) */
+    /* Combat Buttons (Bottom-Right, independently interactive above camera zone) */
     #combat-buttons {
       position: fixed;
       right: max(24px, env(safe-area-inset-right, 24px));
@@ -149,6 +195,7 @@
       align-items: flex-end;
       gap: 16px;
       pointer-events: none;
+      touch-action: none;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -166,6 +213,7 @@
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
       transition: transform 0.08s ease, border-color 0.1s ease, background 0.1s ease;
       cursor: pointer;
@@ -209,6 +257,7 @@
       font-weight: 500;
       opacity: 0.85;
       margin-top: 2px;
+      pointer-events: none;
     }
 
     #camera-hint {
@@ -222,6 +271,7 @@
       font-size: 11px;
       color: rgba(240, 242, 238, 0.78);
       pointer-events: none;
+      touch-action: none;
     }
 
     /* Top HUD */
@@ -235,20 +285,23 @@
       align-items: flex-start;
       gap: 8px;
       pointer-events: none;
+      touch-action: none;
     }
 
     .hud-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       pointer-events: auto;
+      touch-action: none;
     }
 
     .hud-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 7px 12px;
+      padding: 7px 11px;
       border-radius: 10px;
       background: rgba(16, 22, 20, 0.78);
       border: 1px solid rgba(229, 193, 88, 0.38);
@@ -257,6 +310,7 @@
       font-weight: 600;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
+      touch-action: none;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -275,7 +329,7 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      min-width: 224px;
+      min-width: 236px;
       padding: 8px 12px;
       border-radius: 10px;
       background: rgba(14, 20, 18, 0.8);
@@ -283,6 +337,7 @@
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       pointer-events: none;
+      touch-action: none;
     }
 
     #commander-hp-header {
@@ -344,10 +399,10 @@
       top: max(12px, env(safe-area-inset-top, 12px));
       right: max(12px, env(safe-area-inset-right, 12px));
       z-index: 25;
-      width: 248px;
+      width: 262px;
       max-width: calc(100vw - 24px);
       border-radius: 12px;
-      background: rgba(12, 16, 18, 0.84);
+      background: rgba(12, 16, 18, 0.85);
       border: 1px solid rgba(255, 255, 255, 0.16);
       color: #e6edf3;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -357,6 +412,7 @@
       -webkit-backdrop-filter: blur(8px);
       overflow: hidden;
       pointer-events: auto;
+      touch-action: manipulation;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -423,6 +479,13 @@
       background: rgba(255, 255, 255, 0.12);
     }
 
+    #debug-zoom-log {
+      font-size: 10.5px;
+      color: #93c5fd;
+      word-break: break-word;
+      margin-top: 2px;
+    }
+
     #debug-errors-title {
       color: #ffb86c;
       font-weight: 700;
@@ -435,6 +498,7 @@
       list-style: none;
       max-height: 116px;
       overflow-y: auto;
+      touch-action: pan-y;
       font-size: 11px;
       color: #ff9e9e;
       word-break: break-word;
@@ -455,6 +519,7 @@
   <div id="viewport">
     <canvas id="game-canvas"></canvas>
     <div id="damage-flash"></div>
+    <div id="damage-numbers-layer" aria-hidden="true"></div>
 
     <div id="touch-layer">
       <div id="joystick-zone" aria-label="Commander Movement Joystick">
@@ -480,14 +545,17 @@
 
     <div id="top-hud">
       <div class="hud-row">
-        <div class="hud-pill">Phase 2 · 即時戰鬥系統</div>
+        <div class="hud-pill">Phase 2.1 · 穩定與打擊強化</div>
         <button id="audio-toggle" class="hud-pill hud-btn" type="button" aria-pressed="false">
           音效：待解鎖
+        </button>
+        <button id="reset-display-btn" class="hud-pill hud-btn" type="button">
+          重設畫面
         </button>
       </div>
       <div id="commander-hud">
         <div id="commander-hp-header">
-          <span>主將 HP <span id="commander-hp-text">200 / 200</span></span>
+          <span>主將 HP <span id="commander-hp-text">250 / 250</span></span>
           <span id="commander-status-tag">備戰</span>
         </div>
         <div id="commander-hp-track">
@@ -510,6 +578,8 @@
         <div class="debug-row"><span class="debug-label">Textures</span><span class="debug-value" id="dbg-texs">0</span></div>
         <div class="debug-row"><span class="debug-label">Soldiers</span><span class="debug-value" id="dbg-soldiers">Shu 50 / Wei 50</span></div>
         <div class="debug-row"><span class="debug-label">Slot Sync</span><span class="debug-value" id="dbg-sync">OK</span></div>
+        <div class="debug-row"><span class="debug-label">VV Scale</span><span class="debug-value" id="dbg-scale">1.00x</span></div>
+        <div id="debug-zoom-log">Viewport: stable</div>
         <div class="debug-divider"></div>
         <div id="debug-errors-title">Errors (latest 5): <span id="dbg-err-count">0</span></div>
         <ul id="debug-errors-list">

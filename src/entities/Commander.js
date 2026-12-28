@@ -1,22 +1,13 @@
 import * as THREE from 'three';
 import { BATTLEFIELD_HALF_SIZE, getTerrainHeight } from '../world/Battlefield.js';
+import { COMBAT_CONFIG } from '../combat/CombatConfig.js';
 
 /**
- * Low-poly mounted player commander (Phase 1 + Phase 2 Combat).
- *
- * Phase 1 preserved:
- * - Visually distinguishable horse and rider, smooth joystick movement,
- *   procedural gait bob, terrain height snapping, and terrain-clamped follow camera.
- * - No jumping or dismounting.
- *
- * Phase 2 additions:
- * - Health system (`hp`, `maxHp`, `alive`).
- * - Melee attack with cooldown and procedural guandao swing animation.
- * - Hold-to-block with damage reduction and procedural defensive guard pose.
- * - Zero per-frame Vector3 allocations.
+ * Low-poly mounted player commander (Phase 1 + Phase 2 Combat + Phase 2.1 Balance & Feedback).
  */
 export class Commander {
   constructor(scene, camera) {
+    const cfg = COMBAT_CONFIG.commander;
     this.camera = camera;
     this.group = new THREE.Group();
     this.group.name = 'PlayerCommander';
@@ -24,31 +15,34 @@ export class Commander {
     // Spawn ahead of Shu vanguard facing north (-Z) toward Wei army
     this.position = new THREE.Vector3(0, getTerrainHeight(0, 14), 14);
     this.yaw = Math.PI; // Facing -Z (north)
-    this.moveSpeed = 13.5;
-    this.blockMoveFactor = 0.65;
-    this.turnRate = 8.0;
+    this.moveSpeed = cfg.moveSpeed;
+    this.blockMoveFactor = cfg.blockMoveFactor;
+    this.turnRate = cfg.turnRate;
     this.currentSpeed = 0;
     this.gaitPhase = 0;
 
-    // Health state
-    this.maxHp = 200;
+    // Health state (centralized in CombatConfig)
+    this.maxHp = cfg.maxHp;
     this.hp = this.maxHp;
     this.alive = true;
 
-    // Melee combat state
-    this.attackRange = 4.3;
-    this.attackDamage = 55;
-    this.attackCooldown = 0.6;
+    // Melee combat state (centralized in CombatConfig)
+    this.attackRange = cfg.attackRange;
+    this.attackDamage = cfg.attackDamage;
+    this.attackCooldown = cfg.attackCooldown;
     this.attackTimer = 0;
-    this.swingDuration = 0.32;
+    this.swingDuration = cfg.swingDuration;
     this.swingTimer = 0;
 
     // Hold-to-block state (no 4-directional blocking)
     this.isBlocking = false;
-    this.blockDamageMultiplier = 0.25; // 75% incoming damage reduction
+    this.blockDamageMultiplier = cfg.blockDamageMultiplier;
 
-    // Damage visual flash timer
+    // Visual feedback timers
     this.hitFlashTimer = 0;
+    this.hitFlashDuration = cfg.hitFlashDuration;
+    this.cameraShakeTimer = 0;
+    this.cameraShakeIntensity = 0;
 
     // Third-person camera orbit parameters
     this.cameraYaw = Math.PI;
@@ -248,8 +242,15 @@ export class Commander {
   }
 
   /**
+   * Triggers a brief, lightweight camera micro-shake on sword impact.
+   */
+  triggerHitShake(intensity = 0.16) {
+    this.cameraShakeTimer = 0.1;
+    this.cameraShakeIntensity = Math.max(this.cameraShakeIntensity, intensity);
+  }
+
+  /**
    * Attempts to trigger a melee attack if alive and off cooldown.
-   * Returns true if the attack fired.
    */
   tryAttack() {
     if (!this.alive || this.attackTimer > 0) return false;
@@ -260,7 +261,7 @@ export class Commander {
 
   /**
    * Applies incoming damage to the commander.
-   * Blocking reduces damage by (1 - blockDamageMultiplier).
+   * Blocking reduces damage according to CombatConfig.commander.blockDamageMultiplier.
    */
   takeDamage(rawAmount) {
     if (!this.alive || rawAmount <= 0) {
@@ -274,7 +275,8 @@ export class Commander {
     );
 
     this.hp = Math.max(0, this.hp - applied);
-    this.hitFlashTimer = 0.2;
+    this.hitFlashTimer = this.hitFlashDuration;
+    this.triggerHitShake(blocked ? 0.08 : 0.18);
 
     let defeated = false;
     if (this.hp <= 0) {
@@ -287,11 +289,7 @@ export class Commander {
     return { applied, blocked, defeated };
   }
 
-  /**
-   * Updates commander movement, combat animations, terrain snapping, and follow camera.
-   */
   update(dt, elapsed, input) {
-    // 1. Update combat timers
     if (this.attackTimer > 0) {
       this.attackTimer = Math.max(0, this.attackTimer - dt);
     }
@@ -301,11 +299,13 @@ export class Commander {
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     }
+    if (this.cameraShakeTimer > 0) {
+      this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
+      if (this.cameraShakeTimer === 0) this.cameraShakeIntensity = 0;
+    }
 
-    // Blocking ends immediately when button is released (or if commander is defeated)
     this.isBlocking = this.alive && Boolean(input.isBlocking);
 
-    // 2. Apply camera touch-drag deltas (always allowed even while moving/blocking)
     this.cameraYaw -= input.camDeltaYaw;
     this.cameraPitch = THREE.MathUtils.clamp(
       this.cameraPitch + input.camDeltaPitch,
@@ -313,7 +313,6 @@ export class Commander {
       1.12
     );
 
-    // 3. Movement from left joystick (works simultaneously with blocking)
     if (this.alive) {
       const forwardInput = -input.moveY;
       const rightInput = input.moveX;
@@ -355,12 +354,10 @@ export class Commander {
       this.currentSpeed = 0;
     }
 
-    // 4. Snap strictly to shared deterministic terrain height
     this.position.y = getTerrainHeight(this.position.x, this.position.z);
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    // 5. Procedural gait bob & leg swing
     const speedRatio = this.currentSpeed / this.moveSpeed;
     if (this.alive && speedRatio > 0.03) {
       this.gaitPhase += dt * (7.5 + speedRatio * 5.5);
@@ -379,34 +376,27 @@ export class Commander {
         this._legs[i].mesh.rotation.x *= Math.max(0, 1 - 10 * dt);
       }
     } else {
-      // Defeated visual tilt
       this.rig.position.y = -0.2;
       this.rig.rotation.z = THREE.MathUtils.lerp(this.rig.rotation.z, 0.85, Math.min(1, 5 * dt));
     }
 
-    // 6. Procedural weapon swing / block guard animation
     if (this.swingTimer > 0) {
-      // Normalized progress 0 -> 1 over swingDuration
       const p = 1 - this.swingTimer / this.swingDuration;
-      // Forward downward-diagonal guandao slash then recover
       const slashWave = Math.sin(p * Math.PI);
       this.weaponPivot.rotation.set(
-        slashWave * 1.35 - 0.15,
-        -0.35 + p * 1.45,
-        -slashWave * 0.65
+        slashWave * 1.42 - 0.15,
+        -0.38 + p * 1.55,
+        -slashWave * 0.7
       );
-      this.weaponPivot.position.set(0.56 - slashWave * 0.2, 0.72, 0.12 + slashWave * 0.35);
+      this.weaponPivot.position.set(0.56 - slashWave * 0.22, 0.72, 0.12 + slashWave * 0.38);
     } else if (this.isBlocking) {
-      // Horizontal defensive guard pose across the front
       this.weaponPivot.rotation.set(0.55, 1.15, 1.05);
       this.weaponPivot.position.set(0.24, 0.84, 0.42);
     } else {
-      // Idle carried polearm pose
       this.weaponPivot.rotation.set(0, 0, 0);
       this.weaponPivot.position.set(0.56, 0.72, 0.12);
     }
 
-    // 7. Visual armor / block feedback
     this.blockArc.visible = this.isBlocking;
     if (this.hitFlashTimer > 0) {
       this.armorMat.color.copy(this._armorHitColor);
@@ -416,11 +406,10 @@ export class Commander {
       this.armorMat.color.copy(this._armorBaseColor);
     }
 
-    // 8. Update smooth third-person follow camera
-    this.updateCamera(dt, false);
+    this.updateCamera(dt, false, elapsed);
   }
 
-  updateCamera(dt, immediate) {
+  updateCamera(dt, immediate, elapsed = 0) {
     const horizDist = Math.cos(this.cameraPitch) * this.cameraDistance;
     const vertOffset = Math.sin(this.cameraPitch) * this.cameraDistance + 1.8;
 
@@ -453,7 +442,22 @@ export class Commander {
       this._currentLookAt.lerp(this._desiredLook, alpha);
     }
 
-    this.camera.position.copy(this._currentCamPos);
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.cameraShakeTimer > 0) {
+      const decay = this.cameraShakeTimer / 0.1;
+      shakeX = Math.sin(elapsed * 75) * this.cameraShakeIntensity * decay;
+      shakeY = Math.cos(elapsed * 90) * this.cameraShakeIntensity * 0.65 * decay;
+    }
+
+    this.camera.position.set(
+      this._currentCamPos.x + shakeX,
+      Math.max(
+        this._currentCamPos.y + shakeY,
+        getTerrainHeight(this._currentCamPos.x, this._currentCamPos.z) + 1.5
+      ),
+      this._currentCamPos.z
+    );
     this.camera.lookAt(this._currentLookAt);
   }
 }

@@ -1,9 +1,10 @@
 /**
- * Collapsible Diagnostics & On-Screen Error Logger (Phase 1 + Phase 2 Slot Sync).
+ * Collapsible Diagnostics & On-Screen Error Logger (Phase 2.1).
  *
  * Honest Diagnostics invariant:
  * - Displays FPS, renderer.info.render.calls, renderer.info.render.triangles,
- *   renderer.info.memory.geometries, and renderer.info.memory.textures.
+ *   renderer.info.memory.geometries, renderer.info.memory.textures, Slot Sync,
+ *   and Safari VisualViewport scale/zoom diagnostics.
  * - Never uses Chromium-only `performance.memory` and never invents GPU MB numbers.
  * - Captures runtime errors via `window.addEventListener('error', ...)` and
  *   `window.addEventListener('unhandledrejection', ...)` without overwriting `window.onerror`.
@@ -22,6 +23,8 @@ export class DebugPanel {
     this.texsEl = document.getElementById('dbg-texs');
     this.soldiersEl = document.getElementById('dbg-soldiers');
     this.syncEl = document.getElementById('dbg-sync');
+    this.scaleEl = document.getElementById('dbg-scale');
+    this.zoomLogEl = document.getElementById('debug-zoom-log');
 
     this.errCountEl = document.getElementById('dbg-err-count');
     this.errListEl = document.getElementById('debug-errors-list');
@@ -62,6 +65,24 @@ export class DebugPanel {
       this.errors.length = this.maxErrors;
     }
     this._renderErrors();
+  }
+
+  /**
+   * Updates Safari gesture / visualViewport diagnostic readout.
+   */
+  recordViewportDiagnostic(snap, gestureCount, zoomCount) {
+    if (!snap) return;
+    if (this.scaleEl) {
+      this.scaleEl.textContent = `${snap.scale.toFixed(2)}x`;
+      this.scaleEl.style.color = snap.suspectedZoom ? '#ff7b72' : '#7ee787';
+    }
+    if (this.zoomLogEl) {
+      this.zoomLogEl.textContent =
+        `${snap.eventType} | s=${snap.scale.toFixed(2)} ` +
+        `win=${snap.innerWidth}x${snap.innerHeight} ` +
+        `vv=${snap.vvWidth}x${snap.vvHeight} (g:${gestureCount} z:${zoomCount})`;
+      this.zoomLogEl.style.color = snap.suspectedZoom ? '#ffb86c' : '#93c5fd';
+    }
   }
 
   _renderErrors() {
@@ -107,6 +128,12 @@ export class DebugPanel {
     if (this.syncEl) {
       this.syncEl.textContent = syncStatusText;
       this.syncEl.style.color = syncStatusText === 'OK' ? '#7ee787' : '#ff7b72';
+    }
+
+    if (this.scaleEl && window.visualViewport) {
+      const s = window.visualViewport.scale;
+      this.scaleEl.textContent = `${s.toFixed(2)}x`;
+      this.scaleEl.style.color = Math.abs(s - 1) > 0.01 ? '#ff7b72' : '#7ee787';
     }
   }
 

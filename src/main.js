@@ -6,18 +6,20 @@ import { createEnvironment } from './world/Environment.js';
 import { Commander } from './entities/Commander.js';
 import { DeathFeedbackPool, createOpposingArmies } from './entities/SoldierArmy.js';
 import { CombatSystem } from './combat/CombatSystem.js';
+import { HitSparkPool, DamageNumberPool } from './combat/ImpactFeedback.js';
 import { TouchControls } from './controls/TouchControls.js';
 import { DebugPanel } from './ui/DebugPanel.js';
 
 /**
- * Lightweight Web Audio API foundation (zero external audio files).
- * Unlocks cleanly on first user touch gesture and supports mute toggling
- * plus procedural melee swing / hit / block / defeat SFX.
+ * Procedural Web Audio API foundation (zero external audio files).
+ * Unlocks cleanly on first user touch gesture, supports mute toggling,
+ * and synthesizes crisp melee slash, hit impact, block clang, and kill cues.
  */
 class AudioFoundation {
   constructor(toggleButton) {
     this.toggleButton = toggleButton;
     this.ctx = null;
+    this.noiseBuffer = null;
     this.muted = false;
     this.unlocked = false;
 
@@ -38,6 +40,7 @@ class AudioFoundation {
 
     if (!this.ctx) {
       this.ctx = new AudioCtx();
+      this._buildNoiseBuffer();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -46,6 +49,17 @@ class AudioFoundation {
       this.unlocked = true;
       this._updateButton();
     }
+  }
+
+  _buildNoiseBuffer() {
+    if (!this.ctx) return;
+    const len = Math.floor(this.ctx.sampleRate * 0.16);
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+    }
+    this.noiseBuffer = buffer;
   }
 
   playTone(startFreq, endFreq, duration, type = 'sine', peakGain = 0.06) {
@@ -58,7 +72,7 @@ class AudioFoundation {
     osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(peakGain, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(peakGain, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
@@ -67,20 +81,54 @@ class AudioFoundation {
     osc.stop(now + duration);
   }
 
-  playSwing() {
-    this.playTone(300, 130, 0.11, 'triangle', 0.05);
+  playNoiseBurst(filterFreq, q, duration, peakGain) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(filterFreq, now);
+    filter.Q.setValueAtTime(q, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(peakGain, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + duration);
   }
 
-  playHit() {
-    this.playTone(190, 75, 0.12, 'sawtooth', 0.065);
+  playSwing() {
+    this.playNoiseBurst(900, 1.4, 0.11, 0.08);
+    this.playTone(280, 120, 0.1, 'triangle', 0.04);
+  }
+
+  playSwordHit() {
+    // Crisp metallic bite + punchy impact thud
+    this.playNoiseBurst(1800, 2.2, 0.09, 0.11);
+    this.playTone(210, 72, 0.11, 'sawtooth', 0.065);
+    this.playTone(980, 620, 0.07, 'triangle', 0.035);
   }
 
   playBlock() {
-    this.playTone(680, 480, 0.1, 'square', 0.045);
+    // Bright metallic shield/polearm parry clang
+    this.playTone(920, 640, 0.12, 'square', 0.045);
+    this.playTone(1420, 1180, 0.09, 'triangle', 0.04);
+  }
+
+  playPlayerHit() {
+    this.playNoiseBurst(520, 1.2, 0.1, 0.09);
+    this.playTone(165, 62, 0.13, 'sawtooth', 0.06);
   }
 
   playKill() {
-    this.playTone(150, 55, 0.18, 'sawtooth', 0.075);
+    this.playNoiseBurst(1400, 1.6, 0.14, 0.12);
+    this.playTone(170, 50, 0.2, 'sawtooth', 0.08);
   }
 
   _updateButton() {
@@ -120,12 +168,14 @@ function bootstrap() {
   scene.add(battlefieldMesh);
   const environment = createEnvironment(scene);
 
-  // 5. Spawn Mounted Commander, Pooled Death Feedback & Opposing InstancedMesh Armies
+  // 5. Spawn Mounted Commander, Impact/Death Feedback Pools & Opposing InstancedMesh Armies
   const commander = new Commander(scene, camera);
   const deathPool = new DeathFeedbackPool(scene, 24);
+  const hitSparks = new HitSparkPool(scene, 36);
+  const damageNumbers = new DamageNumberPool(document.getElementById('damage-numbers-layer'), 16);
   const { shuArmy, weiArmy } = createOpposingArmies(scene, deathPool);
 
-  // 6. HUD Elements for Phase 2 Combat Feedback
+  // 6. HUD Elements
   const hpTextEl = document.getElementById('commander-hp-text');
   const hpFillEl = document.getElementById('commander-hp-fill');
   const statusTagEl = document.getElementById('commander-status-tag');
@@ -133,6 +183,7 @@ function bootstrap() {
   const damageFlashEl = document.getElementById('damage-flash');
   const attackBtnEl = document.getElementById('btn-attack');
   const blockBtnEl = document.getElementById('btn-block');
+  const resetDisplayBtnEl = document.getElementById('reset-display-btn');
 
   let flashTimeout = null;
   let lastHudHp = -1;
@@ -142,7 +193,6 @@ function bootstrap() {
 
   function triggerScreenFlash(blocked) {
     damageFlashEl.classList.remove('active', 'blocked');
-    // Force reflow so rapid hits visibly re-trigger
     void damageFlashEl.offsetWidth;
     damageFlashEl.classList.add(blocked ? 'blocked' : 'active');
     if (flashTimeout !== null) clearTimeout(flashTimeout);
@@ -189,12 +239,22 @@ function bootstrap() {
     shuArmy,
     weiArmy,
     callbacks: {
+      onHitImpact(x, y, z, damage, killed) {
+        hitSparks.spawnBurst(x, y, z, killed ? 6 : 4);
+        damageNumbers.spawn(
+          x,
+          y,
+          z,
+          killed ? `-${damage} 擊殺` : `-${damage}`,
+          killed ? 'kill' : 'hit'
+        );
+      },
       onCommanderAttack(hits, kills) {
         if (kills > 0) {
           audio.playKill();
           combatFeedEl.textContent = `揮砍命中 ${hits} 名魏軍，擊殺 ${kills} 名！`;
         } else if (hits > 0) {
-          audio.playHit();
+          audio.playSwordHit();
           combatFeedEl.textContent = `揮砍命中 ${hits} 名魏軍（-${commander.attackDamage} HP）`;
         } else {
           audio.playSwing();
@@ -203,24 +263,29 @@ function bootstrap() {
       },
       onCommanderDamaged(applied, blocked, defeated) {
         triggerScreenFlash(blocked);
+        damageNumbers.spawn(
+          commander.position.x,
+          commander.position.y + 0.8,
+          commander.position.z,
+          blocked ? `-${applied} 格擋` : `-${applied}`,
+          blocked ? 'player-block' : 'player-hit'
+        );
         if (blocked) {
           audio.playBlock();
           combatFeedEl.textContent = `格擋成功！受到減傷傷害 -${applied} HP`;
         } else {
-          audio.playHit();
+          audio.playPlayerHit();
           combatFeedEl.textContent = defeated
             ? `主將陣亡（最後傷害 -${applied} HP）`
             : `受到敵軍攻擊 -${applied} HP`;
         }
       },
-      onSoldierKilled() {
-        // Keep feed focused on player commander actions while armies clash
-      },
     },
   });
 
-  // 8. Initialize Multi-Touch Controls (Phase 1 joystick/camera + Phase 2 attack/block)
+  // 8. Initialize Multi-Touch Controls + Safari Gesture Diagnostics
   const controls = new TouchControls({
+    viewportEl: document.getElementById('viewport'),
     joystickZone: document.getElementById('joystick-zone'),
     joystickBase: document.getElementById('joystick-base'),
     joystickKnob: document.getElementById('joystick-knob'),
@@ -228,6 +293,23 @@ function bootstrap() {
     attackButton: attackBtnEl,
     blockButton: blockBtnEl,
     onFirstTouch: () => audio.unlock(),
+    onViewportDiagnostic: (snap, gestureCount, zoomCount) => {
+      debugPanel.recordViewportDiagnostic(snap, gestureCount, zoomCount);
+    },
+  });
+
+  // P0.E Recovery: Reset Display recalculates canvas & HUD layout without fake CSS transforms
+  resetDisplayBtnEl.addEventListener('click', () => {
+    controls.resetAllPointers();
+    const info = persistentRenderer.resetDisplay();
+    commander.updateCamera(1, true, 0);
+    const snap = controls.readViewportMetrics('reset-display');
+    debugPanel.recordViewportDiagnostic(
+      snap,
+      controls.gestureEventCount,
+      controls.suspectedZoomCount
+    );
+    combatFeedEl.textContent = `畫面已重設 (${info.width}x${info.height}, DPR ${info.dpr.toFixed(1)})`;
   });
 
   // 9. Start Game Loop
@@ -239,6 +321,8 @@ function bootstrap() {
     shuArmy.update(dt, elapsed);
     weiArmy.update(dt, elapsed);
     deathPool.update(dt);
+    hitSparks.update(dt);
+    damageNumbers.update(dt, camera);
     updateCommanderHud();
 
     persistentRenderer.render(scene, camera);
