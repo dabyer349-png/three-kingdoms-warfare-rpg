@@ -1,24 +1,38 @@
 /**
- * iPad Multi-Touch Pointer Events Controller.
+ * iPad Multi-Touch Pointer Events Controller (Phase 1 + Phase 2 Combat).
  *
  * Strict Multi-Touch Isolation:
- * - Tracks `joystickPointerId` (left zone) and `cameraPointerId` (right zone) independently.
+ * - Tracks `joystickPointerId`, `cameraPointerId`, `attackPointerId`, and
+ *   `blockPointerId` independently.
  * - Never uses `touches[0]` or a single shared dragging boolean.
  * - Cleanly resets each input on both `pointerup` and `pointercancel`.
+ * - Releasing Block immediately ends blocking.
  * - Never calls `requestPointerLock()` and has zero keyboard/mouse dependency.
  */
 export class TouchControls {
-  constructor({ joystickZone, joystickBase, joystickKnob, cameraZone, onFirstTouch }) {
+  constructor({
+    joystickZone,
+    joystickBase,
+    joystickKnob,
+    cameraZone,
+    attackButton,
+    blockButton,
+    onFirstTouch,
+  }) {
     this.joystickZone = joystickZone;
     this.joystickBase = joystickBase;
     this.joystickKnob = joystickKnob;
     this.cameraZone = cameraZone;
+    this.attackButton = attackButton;
+    this.blockButton = blockButton;
     this.onFirstTouch = onFirstTouch || null;
     this._firstTouchFired = false;
 
     // Independent pointer IDs for simultaneous multi-touch
     this.joystickPointerId = null;
     this.cameraPointerId = null;
+    this.attackPointerId = null;
+    this.blockPointerId = null;
 
     // Normalized joystick vector in [-1, 1]
     this.moveX = 0;
@@ -34,6 +48,20 @@ export class TouchControls {
     this._lastCamY = 0;
     this.yawSensitivity = 0.0055;
     this.pitchSensitivity = 0.0042;
+
+    // Combat input state
+    this._attackQueued = false;
+    this.isBlocking = false;
+
+    // Reusable frame input object (zero per-frame allocations)
+    this._frameInput = {
+      moveX: 0,
+      moveY: 0,
+      camDeltaYaw: 0,
+      camDeltaPitch: 0,
+      attackPressed: false,
+      isBlocking: false,
+    };
 
     this._bindEvents();
   }
@@ -119,6 +147,62 @@ export class TouchControls {
     this.cameraZone.addEventListener('pointermove', this._onCamMove);
     this.cameraZone.addEventListener('pointerup', this._onCamEnd);
     this.cameraZone.addEventListener('pointercancel', this._onCamEnd);
+
+    // --- ATTACK BUTTON (INDEPENDENT POINTER) ---
+    if (this.attackButton) {
+      this._onAttackDown = (e) => {
+        e.stopPropagation();
+        this._notifyFirstTouch();
+        if (this.attackPointerId !== null) return;
+
+        this.attackPointerId = e.pointerId;
+        this._attackQueued = true;
+        this.attackButton.classList.add('active');
+        try {
+          this.attackButton.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
+      };
+
+      this._onAttackEnd = (e) => {
+        if (e.pointerId !== this.attackPointerId) return;
+        this._resetAttack();
+      };
+
+      this.attackButton.addEventListener('pointerdown', this._onAttackDown);
+      this.attackButton.addEventListener('pointerup', this._onAttackEnd);
+      this.attackButton.addEventListener('pointercancel', this._onAttackEnd);
+      this.attackButton.addEventListener('lostpointercapture', this._onAttackEnd);
+    }
+
+    // --- HOLD-TO-BLOCK BUTTON (INDEPENDENT POINTER) ---
+    if (this.blockButton) {
+      this._onBlockDown = (e) => {
+        e.stopPropagation();
+        this._notifyFirstTouch();
+        if (this.blockPointerId !== null) return;
+
+        this.blockPointerId = e.pointerId;
+        this.isBlocking = true;
+        this.blockButton.classList.add('active');
+        try {
+          this.blockButton.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
+      };
+
+      this._onBlockEnd = (e) => {
+        if (e.pointerId !== this.blockPointerId) return;
+        this._resetBlock();
+      };
+
+      this.blockButton.addEventListener('pointerdown', this._onBlockDown);
+      this.blockButton.addEventListener('pointerup', this._onBlockEnd);
+      this.blockButton.addEventListener('pointercancel', this._onBlockEnd);
+      this.blockButton.addEventListener('lostpointercapture', this._onBlockEnd);
+    }
   }
 
   _updateJoystickFromPoint(clientX, clientY) {
@@ -149,19 +233,37 @@ export class TouchControls {
     this.cameraPointerId = null;
   }
 
+  _resetAttack() {
+    this.attackPointerId = null;
+    if (this.attackButton) {
+      this.attackButton.classList.remove('active');
+    }
+  }
+
+  _resetBlock() {
+    this.blockPointerId = null;
+    this.isBlocking = false;
+    if (this.blockButton) {
+      this.blockButton.classList.remove('active');
+    }
+  }
+
   /**
-   * Returns current frame input snapshot and consumes accumulated camera drag deltas.
+   * Returns current frame input snapshot (reused object) and consumes deltas/pulses.
    */
   consumeFrameInput() {
-    const input = {
-      moveX: this.moveX,
-      moveY: this.moveY,
-      camDeltaYaw: this._camDeltaYaw,
-      camDeltaPitch: this._camDeltaPitch,
-    };
+    this._frameInput.moveX = this.moveX;
+    this._frameInput.moveY = this.moveY;
+    this._frameInput.camDeltaYaw = this._camDeltaYaw;
+    this._frameInput.camDeltaPitch = this._camDeltaPitch;
+    this._frameInput.attackPressed = this._attackQueued;
+    this._frameInput.isBlocking = this.isBlocking;
+
     this._camDeltaYaw = 0;
     this._camDeltaPitch = 0;
-    return input;
+    this._attackQueued = false;
+
+    return this._frameInput;
   }
 
   dispose() {
@@ -175,7 +277,23 @@ export class TouchControls {
     this.cameraZone.removeEventListener('pointerup', this._onCamEnd);
     this.cameraZone.removeEventListener('pointercancel', this._onCamEnd);
 
+    if (this.attackButton) {
+      this.attackButton.removeEventListener('pointerdown', this._onAttackDown);
+      this.attackButton.removeEventListener('pointerup', this._onAttackEnd);
+      this.attackButton.removeEventListener('pointercancel', this._onAttackEnd);
+      this.attackButton.removeEventListener('lostpointercapture', this._onAttackEnd);
+    }
+
+    if (this.blockButton) {
+      this.blockButton.removeEventListener('pointerdown', this._onBlockDown);
+      this.blockButton.removeEventListener('pointerup', this._onBlockEnd);
+      this.blockButton.removeEventListener('pointercancel', this._onBlockEnd);
+      this.blockButton.removeEventListener('lostpointercapture', this._onBlockEnd);
+    }
+
     this._resetJoystick();
     this._resetCameraPointer();
+    this._resetAttack();
+    this._resetBlock();
   }
 }

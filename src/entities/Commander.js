@@ -2,9 +2,18 @@ import * as THREE from 'three';
 import { BATTLEFIELD_HALF_SIZE, getTerrainHeight } from '../world/Battlefield.js';
 
 /**
- * Low-poly mounted player commander with visually distinguishable horse and rider,
- * touch-driven movement, procedural gait bob, and terrain-clamped third-person follow camera.
- * Phase 1: No jumping, no dismounting, no combat actions.
+ * Low-poly mounted player commander (Phase 1 + Phase 2 Combat).
+ *
+ * Phase 1 preserved:
+ * - Visually distinguishable horse and rider, smooth joystick movement,
+ *   procedural gait bob, terrain height snapping, and terrain-clamped follow camera.
+ * - No jumping or dismounting.
+ *
+ * Phase 2 additions:
+ * - Health system (`hp`, `maxHp`, `alive`).
+ * - Melee attack with cooldown and procedural guandao swing animation.
+ * - Hold-to-block with damage reduction and procedural defensive guard pose.
+ * - Zero per-frame Vector3 allocations.
  */
 export class Commander {
   constructor(scene, camera) {
@@ -16,20 +25,47 @@ export class Commander {
     this.position = new THREE.Vector3(0, getTerrainHeight(0, 14), 14);
     this.yaw = Math.PI; // Facing -Z (north)
     this.moveSpeed = 13.5;
+    this.blockMoveFactor = 0.65;
     this.turnRate = 8.0;
     this.currentSpeed = 0;
     this.gaitPhase = 0;
 
+    // Health state
+    this.maxHp = 200;
+    this.hp = this.maxHp;
+    this.alive = true;
+
+    // Melee combat state
+    this.attackRange = 4.3;
+    this.attackDamage = 55;
+    this.attackCooldown = 0.6;
+    this.attackTimer = 0;
+    this.swingDuration = 0.32;
+    this.swingTimer = 0;
+
+    // Hold-to-block state (no 4-directional blocking)
+    this.isBlocking = false;
+    this.blockDamageMultiplier = 0.25; // 75% incoming damage reduction
+
+    // Damage visual flash timer
+    this.hitFlashTimer = 0;
+
     // Third-person camera orbit parameters
-    this.cameraYaw = Math.PI; // Behind commander looking north (-Z)
-    this.cameraPitch = 0.36; // Elevation angle in radians
+    this.cameraYaw = Math.PI;
+    this.cameraPitch = 0.36;
     this.cameraDistance = 11.5;
     this.cameraTargetOffset = new THREE.Vector3(0, 2.5, 0);
     this._currentCamPos = new THREE.Vector3();
     this._currentLookAt = new THREE.Vector3();
+    this._desiredPos = new THREE.Vector3();
+    this._desiredLook = new THREE.Vector3();
     this._cameraInitialized = false;
 
     this._legs = [];
+    this._armorBaseColor = new THREE.Color(0x267349);
+    this._armorHitColor = new THREE.Color(0xd93829);
+    this._armorBlockColor = new THREE.Color(0x3a88c8);
+
     this._buildModel();
 
     this.group.position.copy(this.position);
@@ -45,17 +81,17 @@ export class Commander {
 
     // --- HORSE ---
     const horseCoatMat = new THREE.MeshStandardMaterial({
-      color: 0x7a3b1e, // Chestnut bay
+      color: 0x7a3b1e,
       roughness: 0.82,
       flatShading: true,
     });
     const horseDarkMat = new THREE.MeshStandardMaterial({
-      color: 0x2b1810, // Mane, tail, hooves
+      color: 0x2b1810,
       roughness: 0.9,
       flatShading: true,
     });
     const saddleMat = new THREE.MeshStandardMaterial({
-      color: 0x215c3a, // Shu emerald saddlecloth
+      color: 0x215c3a,
       roughness: 0.78,
       flatShading: true,
     });
@@ -66,14 +102,12 @@ export class Commander {
       flatShading: true,
     });
 
-    // Horse torso
     const horseBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.92, 2.25), horseCoatMat);
     horseBody.position.set(0, 1.38, 0);
     horseBody.castShadow = true;
     horseBody.receiveShadow = true;
     this.rig.add(horseBody);
 
-    // Saddlecloth & saddle
     const saddleCloth = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.36, 1.05), saddleMat);
     saddleCloth.position.set(0, 1.72, -0.05);
     this.rig.add(saddleCloth);
@@ -82,7 +116,6 @@ export class Commander {
     saddleTrim.position.set(0, 1.55, -0.05);
     this.rig.add(saddleTrim);
 
-    // Horse neck & head (oriented toward +Z in local space)
     const neck = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.98, 0.56), horseCoatMat);
     neck.position.set(0, 2.02, 0.92);
     neck.rotation.x = 0.42;
@@ -105,9 +138,8 @@ export class Commander {
     tail.rotation.x = -0.35;
     this.rig.add(tail);
 
-    // Horse legs (4 pivoting legs for procedural trot/gallop)
     const legGeo = new THREE.BoxGeometry(0.22, 1.15, 0.24);
-    legGeo.translate(0, -0.52, 0); // Pivot at hip/shoulder
+    legGeo.translate(0, -0.52, 0);
     const legOffsets = [
       { x: -0.32, z: 0.78, phase: 0 },
       { x: 0.32, z: 0.78, phase: Math.PI },
@@ -123,8 +155,8 @@ export class Commander {
     });
 
     // --- RIDER (Shu Commander) ---
-    const armorMat = new THREE.MeshStandardMaterial({
-      color: 0x267349, // Shu emerald armor
+    this.armorMat = new THREE.MeshStandardMaterial({
+      color: this._armorBaseColor.clone(),
       roughness: 0.55,
       metalness: 0.25,
       flatShading: true,
@@ -135,7 +167,7 @@ export class Commander {
       flatShading: true,
     });
     const capeMat = new THREE.MeshStandardMaterial({
-      color: 0xb83028, // Crimson commander cloak
+      color: 0xb83028,
       roughness: 0.82,
       side: THREE.DoubleSide,
       flatShading: true,
@@ -147,66 +179,133 @@ export class Commander {
       flatShading: true,
     });
 
-    const rider = new THREE.Group();
-    rider.position.set(0, 1.88, -0.06);
-    this.rig.add(rider);
+    this.rider = new THREE.Group();
+    this.rider.position.set(0, 1.88, -0.06);
+    this.rig.add(this.rider);
 
-    // Torso
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.88, 0.44), armorMat);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.88, 0.44), this.armorMat);
     torso.position.y = 0.48;
     torso.castShadow = true;
-    rider.add(torso);
+    this.rider.add(torso);
 
-    // Shoulder pauldrons (gold-trimmed)
     const pauldronGeo = new THREE.BoxGeometry(0.28, 0.24, 0.48);
     const leftPauldron = new THREE.Mesh(pauldronGeo, goldMat);
     leftPauldron.position.set(-0.44, 0.78, 0);
     const rightPauldron = new THREE.Mesh(pauldronGeo, goldMat);
     rightPauldron.position.set(0.44, 0.78, 0);
-    rider.add(leftPauldron, rightPauldron);
+    this.rider.add(leftPauldron, rightPauldron);
 
-    // Rider head & helmet with plume
     const riderHead = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.38, 0.36), skinMat);
     riderHead.position.y = 1.12;
     riderHead.castShadow = true;
-    rider.add(riderHead);
+    this.rider.add(riderHead);
 
     const helmet = new THREE.Mesh(new THREE.ConeGeometry(0.29, 0.34, 6), goldMat);
     helmet.position.y = 1.4;
     helmet.castShadow = true;
-    rider.add(helmet);
+    this.rider.add(helmet);
 
     const plume = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.32, 0.26), capeMat);
     plume.position.set(0, 1.56, -0.14);
-    rider.add(plume);
+    this.rider.add(plume);
 
-    // Flowing commander cloak
     const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.05, 0.08), capeMat);
     cloak.position.set(0, 0.36, -0.34);
     cloak.rotation.x = 0.26;
     cloak.castShadow = true;
-    rider.add(cloak);
+    this.rider.add(cloak);
 
-    // Long polearm / Guandao held at the right side (visual prop only in Phase 1)
+    // Weapon pivot at right shoulder for procedural melee swing & block guard pose
+    this.weaponPivot = new THREE.Group();
+    this.weaponPivot.position.set(0.56, 0.72, 0.12);
+    this.rider.add(this.weaponPivot);
+
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.3, 6), horseDarkMat);
-    shaft.position.set(0.56, 0.85, 0.35);
+    shaft.position.set(0, 0.42, 0.35);
     shaft.rotation.x = 0.45;
-    rider.add(shaft);
+    this.weaponPivot.add(shaft);
 
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.22), steelMat);
-    blade.position.set(0.56, 2.22, 1.05);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.24), steelMat);
+    blade.position.set(0, 1.82, 1.08);
     blade.rotation.x = 0.45;
-    rider.add(blade);
+    this.weaponPivot.add(blade);
+
+    // Subtle guard-arc visual shown only while holding Block
+    const guardArcGeo = new THREE.TorusGeometry(0.85, 0.055, 6, 16, Math.PI);
+    const guardArcMat = new THREE.MeshStandardMaterial({
+      color: 0x76c7ff,
+      emissive: 0x2b74b8,
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.78,
+      flatShading: true,
+    });
+    this.blockArc = new THREE.Mesh(guardArcGeo, guardArcMat);
+    this.blockArc.position.set(0, 0.68, 0.78);
+    this.blockArc.rotation.z = Math.PI;
+    this.blockArc.visible = false;
+    this.rider.add(this.blockArc);
   }
 
   /**
-   * Updates commander movement, procedural motion, terrain snapping, and follow camera.
-   * @param {number} dt
-   * @param {number} elapsed
-   * @param {{ moveX: number, moveY: number, camDeltaYaw: number, camDeltaPitch: number }} input
+   * Attempts to trigger a melee attack if alive and off cooldown.
+   * Returns true if the attack fired.
+   */
+  tryAttack() {
+    if (!this.alive || this.attackTimer > 0) return false;
+    this.attackTimer = this.attackCooldown;
+    this.swingTimer = this.swingDuration;
+    return true;
+  }
+
+  /**
+   * Applies incoming damage to the commander.
+   * Blocking reduces damage by (1 - blockDamageMultiplier).
+   */
+  takeDamage(rawAmount) {
+    if (!this.alive || rawAmount <= 0) {
+      return { applied: 0, blocked: false, defeated: false };
+    }
+
+    const blocked = this.isBlocking;
+    const applied = Math.max(
+      1,
+      Math.round(blocked ? rawAmount * this.blockDamageMultiplier : rawAmount)
+    );
+
+    this.hp = Math.max(0, this.hp - applied);
+    this.hitFlashTimer = 0.2;
+
+    let defeated = false;
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.alive = false;
+      this.isBlocking = false;
+      defeated = true;
+    }
+
+    return { applied, blocked, defeated };
+  }
+
+  /**
+   * Updates commander movement, combat animations, terrain snapping, and follow camera.
    */
   update(dt, elapsed, input) {
-    // 1. Apply camera touch-drag deltas
+    // 1. Update combat timers
+    if (this.attackTimer > 0) {
+      this.attackTimer = Math.max(0, this.attackTimer - dt);
+    }
+    if (this.swingTimer > 0) {
+      this.swingTimer = Math.max(0, this.swingTimer - dt);
+    }
+    if (this.hitFlashTimer > 0) {
+      this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    }
+
+    // Blocking ends immediately when button is released (or if commander is defeated)
+    this.isBlocking = this.alive && Boolean(input.isBlocking);
+
+    // 2. Apply camera touch-drag deltas (always allowed even while moving/blocking)
     this.cameraYaw -= input.camDeltaYaw;
     this.cameraPitch = THREE.MathUtils.clamp(
       this.cameraPitch + input.camDeltaPitch,
@@ -214,71 +313,110 @@ export class Commander {
       1.12
     );
 
-    // 2. Compute camera-relative movement vector from left joystick
-    // Joystick: moveX (+right), moveY (+down on screen, so -moveY is forward)
-    const forwardInput = -input.moveY;
-    const rightInput = input.moveX;
-    const mag = Math.min(1, Math.hypot(rightInput, forwardInput));
+    // 3. Movement from left joystick (works simultaneously with blocking)
+    if (this.alive) {
+      const forwardInput = -input.moveY;
+      const rightInput = input.moveX;
+      const mag = Math.min(1, Math.hypot(rightInput, forwardInput));
 
-    if (mag > 0.04) {
-      // Camera forward on XZ plane points toward (sin(cameraYaw), cos(cameraYaw))
-      const forwardX = Math.sin(this.cameraYaw);
-      const forwardZ = Math.cos(this.cameraYaw);
-      // Right vector = forward x up = (-cos(cameraYaw), sin(cameraYaw))
-      const rightX = -Math.cos(this.cameraYaw);
-      const rightZ = Math.sin(this.cameraYaw);
+      if (mag > 0.04) {
+        const forwardX = Math.sin(this.cameraYaw);
+        const forwardZ = Math.cos(this.cameraYaw);
+        const rightX = -Math.cos(this.cameraYaw);
+        const rightZ = Math.sin(this.cameraYaw);
 
-      const dirX = forwardX * forwardInput + rightX * rightInput;
-      const dirZ = forwardZ * forwardInput + rightZ * rightInput;
-      const len = Math.hypot(dirX, dirZ) || 1;
-      const normX = dirX / len;
-      const normZ = dirZ / len;
+        const dirX = forwardX * forwardInput + rightX * rightInput;
+        const dirZ = forwardZ * forwardInput + rightZ * rightInput;
+        const len = Math.hypot(dirX, dirZ) || 1;
+        const normX = dirX / len;
+        const normZ = dirZ / len;
 
-      // Smoothly rotate commander toward movement heading
-      const targetYaw = Math.atan2(normX, normZ);
-      let diff = targetYaw - this.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.yaw += diff * Math.min(1, this.turnRate * dt);
+        const targetYaw = Math.atan2(normX, normZ);
+        let diff = targetYaw - this.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.yaw += diff * Math.min(1, this.turnRate * dt);
 
-      const speed = this.moveSpeed * mag;
-      this.currentSpeed = speed;
-      this.position.x += normX * speed * dt;
-      this.position.z += normZ * speed * dt;
+        const speedCap = this.isBlocking
+          ? this.moveSpeed * this.blockMoveFactor
+          : this.moveSpeed;
+        const speed = speedCap * mag;
+        this.currentSpeed = speed;
+        this.position.x += normX * speed * dt;
+        this.position.z += normZ * speed * dt;
 
-      // Keep inside battlefield perimeter
-      const limit = BATTLEFIELD_HALF_SIZE - 8;
-      this.position.x = THREE.MathUtils.clamp(this.position.x, -limit, limit);
-      this.position.z = THREE.MathUtils.clamp(this.position.z, -limit, limit);
+        const limit = BATTLEFIELD_HALF_SIZE - 8;
+        this.position.x = THREE.MathUtils.clamp(this.position.x, -limit, limit);
+        this.position.z = THREE.MathUtils.clamp(this.position.z, -limit, limit);
+      } else {
+        this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, 0, Math.min(1, 10 * dt));
+      }
     } else {
-      this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, 0, Math.min(1, 10 * dt));
+      this.currentSpeed = 0;
     }
 
-    // 3. Snap strictly to shared deterministic terrain height
+    // 4. Snap strictly to shared deterministic terrain height
     this.position.y = getTerrainHeight(this.position.x, this.position.z);
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    // 4. Procedural gait bob & leg swing
+    // 5. Procedural gait bob & leg swing
     const speedRatio = this.currentSpeed / this.moveSpeed;
-    if (speedRatio > 0.03) {
+    if (this.alive && speedRatio > 0.03) {
       this.gaitPhase += dt * (7.5 + speedRatio * 5.5);
       this.rig.position.y = Math.abs(Math.sin(this.gaitPhase)) * 0.16 * speedRatio;
       this.rig.rotation.x = Math.sin(this.gaitPhase) * 0.045 * speedRatio;
+      this.rig.rotation.z = 0;
       for (let i = 0; i < this._legs.length; i++) {
         const leg = this._legs[i];
         leg.mesh.rotation.x = Math.sin(this.gaitPhase + leg.phase) * 0.55 * speedRatio;
       }
-    } else {
-      // Subtle breathing idle motion
+    } else if (this.alive) {
       this.rig.position.y = Math.sin(elapsed * 2.0) * 0.025;
       this.rig.rotation.x = 0;
+      this.rig.rotation.z = 0;
       for (let i = 0; i < this._legs.length; i++) {
         this._legs[i].mesh.rotation.x *= Math.max(0, 1 - 10 * dt);
       }
+    } else {
+      // Defeated visual tilt
+      this.rig.position.y = -0.2;
+      this.rig.rotation.z = THREE.MathUtils.lerp(this.rig.rotation.z, 0.85, Math.min(1, 5 * dt));
     }
 
-    // 5. Update smooth third-person follow camera
+    // 6. Procedural weapon swing / block guard animation
+    if (this.swingTimer > 0) {
+      // Normalized progress 0 -> 1 over swingDuration
+      const p = 1 - this.swingTimer / this.swingDuration;
+      // Forward downward-diagonal guandao slash then recover
+      const slashWave = Math.sin(p * Math.PI);
+      this.weaponPivot.rotation.set(
+        slashWave * 1.35 - 0.15,
+        -0.35 + p * 1.45,
+        -slashWave * 0.65
+      );
+      this.weaponPivot.position.set(0.56 - slashWave * 0.2, 0.72, 0.12 + slashWave * 0.35);
+    } else if (this.isBlocking) {
+      // Horizontal defensive guard pose across the front
+      this.weaponPivot.rotation.set(0.55, 1.15, 1.05);
+      this.weaponPivot.position.set(0.24, 0.84, 0.42);
+    } else {
+      // Idle carried polearm pose
+      this.weaponPivot.rotation.set(0, 0, 0);
+      this.weaponPivot.position.set(0.56, 0.72, 0.12);
+    }
+
+    // 7. Visual armor / block feedback
+    this.blockArc.visible = this.isBlocking;
+    if (this.hitFlashTimer > 0) {
+      this.armorMat.color.copy(this._armorHitColor);
+    } else if (this.isBlocking) {
+      this.armorMat.color.copy(this._armorBlockColor);
+    } else {
+      this.armorMat.color.copy(this._armorBaseColor);
+    }
+
+    // 8. Update smooth third-person follow camera
     this.updateCamera(dt, false);
   }
 
@@ -290,31 +428,29 @@ export class Commander {
     const camZ = this.position.z - Math.cos(this.cameraYaw) * horizDist;
     const rawCamY = this.position.y + vertOffset;
 
-    // Strict terrain-height clamping to prevent ground clipping
     const minSafeCamY = getTerrainHeight(camX, camZ) + 1.5;
     const clampedCamY = Math.max(rawCamY, minSafeCamY);
 
-    const desiredPos = new THREE.Vector3(camX, clampedCamY, camZ);
-    const desiredLook = new THREE.Vector3(
+    this._desiredPos.set(camX, clampedCamY, camZ);
+    this._desiredLook.set(
       this.position.x + this.cameraTargetOffset.x,
       this.position.y + this.cameraTargetOffset.y,
       this.position.z + this.cameraTargetOffset.z
     );
 
     if (immediate || !this._cameraInitialized) {
-      this._currentCamPos.copy(desiredPos);
-      this._currentLookAt.copy(desiredLook);
+      this._currentCamPos.copy(this._desiredPos);
+      this._currentLookAt.copy(this._desiredLook);
       this._cameraInitialized = true;
     } else {
       const alpha = 1 - Math.exp(-11 * dt);
-      this._currentCamPos.lerp(desiredPos, alpha);
-      // Re-clamp after lerp so interpolated camera never dips below terrain
+      this._currentCamPos.lerp(this._desiredPos, alpha);
       const interpolatedFloor =
         getTerrainHeight(this._currentCamPos.x, this._currentCamPos.z) + 1.5;
       if (this._currentCamPos.y < interpolatedFloor) {
         this._currentCamPos.y = interpolatedFloor;
       }
-      this._currentLookAt.lerp(desiredLook, alpha);
+      this._currentLookAt.lerp(this._desiredLook, alpha);
     }
 
     this.camera.position.copy(this._currentCamPos);

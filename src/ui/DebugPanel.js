@@ -1,5 +1,5 @@
 /**
- * Collapsible Diagnostics & On-Screen Error Logger.
+ * Collapsible Diagnostics & On-Screen Error Logger (Phase 1 + Phase 2 Slot Sync).
  *
  * Honest Diagnostics invariant:
  * - Displays FPS, renderer.info.render.calls, renderer.info.render.triangles,
@@ -21,6 +21,7 @@ export class DebugPanel {
     this.geosEl = document.getElementById('dbg-geos');
     this.texsEl = document.getElementById('dbg-texs');
     this.soldiersEl = document.getElementById('dbg-soldiers');
+    this.syncEl = document.getElementById('dbg-sync');
 
     this.errCountEl = document.getElementById('dbg-err-count');
     this.errListEl = document.getElementById('debug-errors-list');
@@ -82,7 +83,7 @@ export class DebugPanel {
     }
   }
 
-  update(fps, rendererInfo, shuAlive, weiAlive) {
+  update(fps, rendererInfo, shuAlive, weiAlive, syncStatusText = 'OK') {
     const now = performance.now();
     // Throttle DOM updates to ~4 Hz to avoid layout overhead on iPad Safari
     if (now - this._lastUpdateMs < 250) return;
@@ -101,6 +102,11 @@ export class DebugPanel {
 
     if (typeof shuAlive === 'number' && typeof weiAlive === 'number') {
       this.soldiersEl.textContent = `Shu ${shuAlive} / Wei ${weiAlive}`;
+    }
+
+    if (this.syncEl) {
+      this.syncEl.textContent = syncStatusText;
+      this.syncEl.style.color = syncStatusText === 'OK' ? '#7ee787' : '#ff7b72';
     }
   }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Three Kingdoms Warfare RPG — Phase 1</title>
+  <title>Three Kingdoms Warfare RPG — Phase 2</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231b3a2b'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%23e5c158'>蜀</text></svg>" />
   <script type="importmap">
     {
@@ -47,6 +47,26 @@
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
+    }
+
+    /* Commander damage screen-edge flash */
+    #damage-flash {
+      position: fixed;
+      inset: 0;
+      z-index: 8;
+      pointer-events: none;
+      background: radial-gradient(circle, rgba(210, 36, 36, 0) 52%, rgba(210, 36, 36, 0.55) 100%);
+      opacity: 0;
+      transition: opacity 0.14s ease-out;
+    }
+
+    #damage-flash.active {
+      opacity: 1;
+    }
+
+    #damage-flash.blocked {
+      background: radial-gradient(circle, rgba(120, 195, 255, 0) 55%, rgba(120, 195, 255, 0.42) 100%);
+      opacity: 1;
     }
 
     /* Multi-touch gameplay input zones */
@@ -119,16 +139,88 @@
       pointer-events: none;
     }
 
+    /* Combat Buttons (Bottom-Right, independent pointer targets above camera zone) */
+    #combat-buttons {
+      position: fixed;
+      right: max(24px, env(safe-area-inset-right, 24px));
+      bottom: max(26px, env(safe-area-inset-bottom, 26px));
+      z-index: 16;
+      display: flex;
+      align-items: flex-end;
+      gap: 16px;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .combat-btn {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      color: #fffaf0;
+      font-weight: 700;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      transition: transform 0.08s ease, border-color 0.1s ease, background 0.1s ease;
+      cursor: pointer;
+    }
+
+    #btn-block {
+      width: 82px;
+      height: 82px;
+      font-size: 15px;
+      background: radial-gradient(circle at 35% 30%, rgba(56, 114, 178, 0.88), rgba(24, 52, 92, 0.92));
+      border: 2.5px solid rgba(160, 212, 255, 0.75);
+    }
+
+    #btn-block.active {
+      transform: scale(0.93);
+      background: radial-gradient(circle at 35% 30%, rgba(88, 166, 255, 0.96), rgba(34, 86, 152, 0.98));
+      border-color: #ffffff;
+      box-shadow: 0 0 22px rgba(104, 185, 255, 0.75);
+    }
+
+    #btn-attack {
+      width: 96px;
+      height: 96px;
+      font-size: 18px;
+      background: radial-gradient(circle at 35% 30%, rgba(196, 56, 44, 0.9), rgba(118, 22, 18, 0.94));
+      border: 2.5px solid rgba(245, 206, 112, 0.85);
+    }
+
+    #btn-attack.active {
+      transform: scale(0.92);
+      border-color: #fff6d6;
+      box-shadow: 0 0 22px rgba(245, 165, 66, 0.72);
+    }
+
+    #btn-attack.cooldown {
+      opacity: 0.65;
+    }
+
+    .combat-sub {
+      font-size: 10px;
+      font-weight: 500;
+      opacity: 0.85;
+      margin-top: 2px;
+    }
+
     #camera-hint {
       position: absolute;
       right: max(24px, env(safe-area-inset-right, 24px));
-      bottom: max(28px, env(safe-area-inset-bottom, 28px));
-      padding: 6px 12px;
+      bottom: max(136px, calc(env(safe-area-inset-bottom, 26px) + 112px));
+      padding: 5px 10px;
       border-radius: 999px;
-      background: rgba(15, 20, 18, 0.48);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      font-size: 12px;
-      color: rgba(240, 242, 238, 0.8);
+      background: rgba(15, 20, 18, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      font-size: 11px;
+      color: rgba(240, 242, 238, 0.78);
       pointer-events: none;
     }
 
@@ -138,6 +230,14 @@
       top: max(12px, env(safe-area-inset-top, 12px));
       left: max(12px, env(safe-area-inset-left, 12px));
       z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .hud-row {
       display: flex;
       align-items: center;
       gap: 8px;
@@ -150,7 +250,7 @@
       gap: 6px;
       padding: 7px 12px;
       border-radius: 10px;
-      background: rgba(16, 22, 20, 0.76);
+      background: rgba(16, 22, 20, 0.78);
       border: 1px solid rgba(229, 193, 88, 0.38);
       color: #f3f0e4;
       font-size: 13px;
@@ -168,6 +268,74 @@
 
     .hud-btn:active {
       transform: scale(0.96);
+    }
+
+    /* Commander HP Bar */
+    #commander-hud {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 224px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(14, 20, 18, 0.8);
+      border: 1px solid rgba(229, 193, 88, 0.36);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+
+    #commander-hp-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    #commander-status-tag {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(46, 139, 87, 0.35);
+      color: #9ae6b4;
+    }
+
+    #commander-status-tag.blocking {
+      background: rgba(66, 153, 225, 0.45);
+      color: #bee3f8;
+    }
+
+    #commander-status-tag.defeated {
+      background: rgba(229, 62, 62, 0.45);
+      color: #feb2b2;
+    }
+
+    #commander-hp-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+
+    #commander-hp-fill {
+      width: 100%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2f855a, #48bb78);
+      transition: width 0.12s ease-out;
+    }
+
+    #commander-hp-fill.low {
+      background: linear-gradient(90deg, #c53030, #f56565);
+    }
+
+    #combat-feed {
+      font-size: 11px;
+      color: #e2e8f0;
+      opacity: 0.9;
+      min-height: 15px;
     }
 
     /* Collapsible Debug Panel */
@@ -286,6 +454,7 @@
 <body>
   <div id="viewport">
     <canvas id="game-canvas"></canvas>
+    <div id="damage-flash"></div>
 
     <div id="touch-layer">
       <div id="joystick-zone" aria-label="Commander Movement Joystick">
@@ -298,11 +467,34 @@
       </div>
     </div>
 
-    <div id="top-hud">
-      <div class="hud-pill">Phase 1 · 三國戰場原型</div>
-      <button id="audio-toggle" class="hud-pill hud-btn" type="button" aria-pressed="false">
-        音效：待解鎖
+    <div id="combat-buttons">
+      <button id="btn-block" class="combat-btn" type="button" aria-label="Hold to Block">
+        <span>格擋</span>
+        <span class="combat-sub">按住減傷</span>
       </button>
+      <button id="btn-attack" class="combat-btn" type="button" aria-label="Melee Attack">
+        <span>攻擊</span>
+        <span class="combat-sub">近戰揮砍</span>
+      </button>
+    </div>
+
+    <div id="top-hud">
+      <div class="hud-row">
+        <div class="hud-pill">Phase 2 · 即時戰鬥系統</div>
+        <button id="audio-toggle" class="hud-pill hud-btn" type="button" aria-pressed="false">
+          音效：待解鎖
+        </button>
+      </div>
+      <div id="commander-hud">
+        <div id="commander-hp-header">
+          <span>主將 HP <span id="commander-hp-text">200 / 200</span></span>
+          <span id="commander-status-tag">備戰</span>
+        </div>
+        <div id="commander-hp-track">
+          <div id="commander-hp-fill"></div>
+        </div>
+        <div id="combat-feed">接近敵軍按「攻擊」，按住「格擋」減傷</div>
+      </div>
     </div>
 
     <aside id="debug-panel" aria-label="Diagnostics Panel">
@@ -317,6 +509,7 @@
         <div class="debug-row"><span class="debug-label">Geometries</span><span class="debug-value" id="dbg-geos">0</span></div>
         <div class="debug-row"><span class="debug-label">Textures</span><span class="debug-value" id="dbg-texs">0</span></div>
         <div class="debug-row"><span class="debug-label">Soldiers</span><span class="debug-value" id="dbg-soldiers">Shu 50 / Wei 50</span></div>
+        <div class="debug-row"><span class="debug-label">Slot Sync</span><span class="debug-value" id="dbg-sync">OK</span></div>
         <div class="debug-divider"></div>
         <div id="debug-errors-title">Errors (latest 5): <span id="dbg-err-count">0</span></div>
         <ul id="debug-errors-list">
