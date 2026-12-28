@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Three Kingdoms Warfare RPG — Phase 1</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231b3a2b'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%23e5c158'>蜀</text></svg>" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141a18;
+      color: #f0f2ee;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang HK", sans-serif;
+    }
+
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #game-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Multi-touch gameplay input zones */
+    #touch-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #joystick-zone {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 45%;
+      height: 100%;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #camera-zone {
+      position: absolute;
+      right: 0;
+      top: 0;
+      width: 55%;
+      height: 100%;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Virtual Joystick visual */
+    #joystick-base {
+      position: absolute;
+      left: max(28px, env(safe-area-inset-left, 28px));
+      bottom: max(28px, env(safe-area-inset-bottom, 28px));
+      width: 132px;
+      height: 132px;
+      border-radius: 50%;
+      background: rgba(20, 28, 24, 0.42);
+      border: 2px solid rgba(229, 193, 88, 0.55);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+      pointer-events: none;
+      transition: border-color 0.12s ease;
+    }
+
+    #joystick-base.active {
+      border-color: rgba(245, 214, 118, 0.95);
+      background: rgba(20, 28, 24, 0.58);
+    }
+
+    #joystick-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 54px;
+      height: 54px;
+      margin-left: -27px;
+      margin-top: -27px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #f5d87d, #b88b2a);
+      border: 2px solid rgba(255, 248, 220, 0.75);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+      transform: translate3d(0, 0, 0);
+      pointer-events: none;
+    }
+
+    #camera-hint {
+      position: absolute;
+      right: max(24px, env(safe-area-inset-right, 24px));
+      bottom: max(28px, env(safe-area-inset-bottom, 28px));
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 20, 18, 0.48);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 12px;
+      color: rgba(240, 242, 238, 0.8);
+      pointer-events: none;
+    }
+
+    /* Top HUD */
+    #top-hud {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top, 12px));
+      left: max(12px, env(safe-area-inset-left, 12px));
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    .hud-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      background: rgba(16, 22, 20, 0.76);
+      border: 1px solid rgba(229, 193, 88, 0.38);
+      color: #f3f0e4;
+      font-size: 13px;
+      font-weight: 600;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .hud-btn {
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    .hud-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Collapsible Debug Panel */
+    #debug-panel {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top, 12px));
+      right: max(12px, env(safe-area-inset-right, 12px));
+      z-index: 25;
+      width: 248px;
+      max-width: calc(100vw - 24px);
+      border-radius: 12px;
+      background: rgba(12, 16, 18, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #e6edf3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      overflow: hidden;
+      pointer-events: auto;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #debug-panel.collapsed {
+      width: auto;
+    }
+
+    #debug-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: rgba(255, 255, 255, 0.06);
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    #debug-title {
+      font-weight: 700;
+      color: #f2cf66;
+    }
+
+    #debug-toggle {
+      background: rgba(255, 255, 255, 0.12);
+      border: 0;
+      border-radius: 6px;
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 7px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    #debug-body {
+      padding: 8px 10px 10px;
+    }
+
+    #debug-panel.collapsed #debug-body {
+      display: none;
+    }
+
+    .debug-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 1px 0;
+    }
+
+    .debug-label {
+      color: #9fb0bd;
+    }
+
+    .debug-value {
+      color: #f5f9fc;
+      font-weight: 600;
+      text-align: right;
+    }
+
+    .debug-divider {
+      height: 1px;
+      margin: 7px 0;
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    #debug-errors-title {
+      color: #ffb86c;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    #debug-errors-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      max-height: 116px;
+      overflow-y: auto;
+      font-size: 11px;
+      color: #ff9e9e;
+      word-break: break-word;
+    }
+
+    #debug-errors-list li {
+      padding: 3px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    #debug-errors-list li.empty {
+      color: #7ee787;
+      border-bottom: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <canvas id="game-canvas"></canvas>
+
+    <div id="touch-layer">
+      <div id="joystick-zone" aria-label="Commander Movement Joystick">
+        <div id="joystick-base">
+          <div id="joystick-knob"></div>
+        </div>
+      </div>
+      <div id="camera-zone" aria-label="Camera Rotation Zone">
+        <div id="camera-hint">右側拖曳旋轉視角</div>
+      </div>
+    </div>
+
+    <div id="top-hud">
+      <div class="hud-pill">Phase 1 · 三國戰場原型</div>
+      <button id="audio-toggle" class="hud-pill hud-btn" type="button" aria-pressed="false">
+        音效：待解鎖
+      </button>
+    </div>
+
+    <aside id="debug-panel" aria-label="Diagnostics Panel">
+      <div id="debug-header">
+        <span id="debug-title">DEBUG · <span id="debug-fps-badge">-- FPS</span></span>
+        <button id="debug-toggle" type="button">收合</button>
+      </div>
+      <div id="debug-body">
+        <div class="debug-row"><span class="debug-label">FPS</span><span class="debug-value" id="dbg-fps">--</span></div>
+        <div class="debug-row"><span class="debug-label">Draw Calls</span><span class="debug-value" id="dbg-calls">0</span></div>
+        <div class="debug-row"><span class="debug-label">Triangles</span><span class="debug-value" id="dbg-tris">0</span></div>
+        <div class="debug-row"><span class="debug-label">Geometries</span><span class="debug-value" id="dbg-geos">0</span></div>
+        <div class="debug-row"><span class="debug-label">Textures</span><span class="debug-value" id="dbg-texs">0</span></div>
+        <div class="debug-row"><span class="debug-label">Soldiers</span><span class="debug-value" id="dbg-soldiers">Shu 50 / Wei 50</span></div>
+        <div class="debug-divider"></div>
+        <div id="debug-errors-title">Errors (latest 5): <span id="dbg-err-count">0</span></div>
+        <ul id="debug-errors-list">
+          <li class="empty">No runtime errors</li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
